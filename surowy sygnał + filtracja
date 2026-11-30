@@ -1,115 +1,103 @@
 import time
-from collections import deque 
 import numpy as np
 import matplotlib.pyplot as plt
 from matplotlib.animation import FuncAnimation
 from scipy.datasets import electrocardiogram
 from scipy.signal import butter, filtfilt, find_peaks
 
+# 1. Wczytanie i filtracja sygnału EKG (360 Hz)
 fs = 360
-ekg_surowy = electrocardiogram() #Wczytanie nagrania EKG z biblioteki 
-b, a = butter(N=2, Wn=[0.5, 40], btype="bandpass", fs=fs) #Filtracja Butterwortha z pasmem przepustowym 0.5-40 Hz
+ekg_surowy = electrocardiogram()
+b, a = butter(N=2, Wn=[0.5, 40], btype="bandpass", fs=fs)
 ekg_czysty = filtfilt(b, a, ekg_surowy)
 
+# 2. Bufory dla ostatnich 5 sekund (prawa krawędź = aktualny moment pomiaru)
 okno_sekundy = 5
-okno_probki = okno_sekundy * fs  # 1800 próbek na szerokość całego ekranu
-przerwa = 250  # Szerokość pustej szczeliny kasującej stary wykres (ok. 0,1 s)
-
-# Bufory na aktualnie widoczne punkty (np.nan oznacza puste miejsce na wykresie)
-bufor_surowy = np.full(okno_probki, np.nan) 
+okno_probki = okno_sekundy * fs  # 1800 próbek
+bufor_surowy = np.full(okno_probki, np.nan)
 bufor_czysty = np.full(okno_probki, np.nan)
-bufor_szczyty = np.full(okno_probki, np.nan)
-czas = np.arange(okno_probki) / fs
+czas = np.linspace(-okno_sekundy, 0, okno_probki)  # od -5.0 s (lewo) do 0.0 s (teraz, prawo)
 
-# Historia wykrytych zalamków R i wartości BPM:
-wykryte_r = []
-ostatnie_bpm = deque(maxlen=4)
+# 3. Wygląd szpitalnego kardiomonitora (ciemne tło + siatka EKG)
+plt.style.use("dark_background")
+fig, ax = plt.subplots(figsize=(11, 4.5))
+fig.patch.set_facecolor("#0b0f14")
+ax.set_facecolor("#0b0f14")
 
-# Wygląd wykresu
-fig, ax = plt.subplots(figsize=(11, 4.2))
-linia_surowy, = ax.plot(czas, bufor_surowy, color="#9aa5b1", alpha=0.5, label="Surowy")
-linia_czysty, = ax.plot(czas, bufor_czysty, color="#00a86b", linewidth=2, label="Przefiltrowany (0.5–40 Hz)")
-punkty_r, = ax.plot(czas, bufor_szczyty, color="#e63946", marker="o", linestyle="", markersize=7, label="Zalamki R")
-kursor = ax.axvline(0, color="#00a86b", linestyle="--", alpha=0.4)  # Pionowa linia rysująca
+linia_surowy, = ax.plot(czas, bufor_surowy, color="#6c7a89", alpha=0.35, linewidth=1, label="Surowy")
+linia_czysty, = ax.plot(czas, bufor_czysty, color="#00ff88", linewidth=2, label="Przefiltrowany (0.5–40 Hz)")
+punkty_r, = ax.plot([], [], "o", color="#ff3b5c", markersize=6, label="Załamki R")
+punkt_glowica, = ax.plot([], [], "o", color="#ffffff", markersize=7, zorder=5)  # Stały punkt pomiaru po prawej
 
 tekst_bpm = ax.text(
-    0.02, 0.90, "HR: -- BPM",
+    0.02, 0.88, "HR: -- BPM",
     transform=ax.transAxes,
-    fontsize=14,
-    color="#e63946",
-    bbox=dict(boxstyle="round, pad=0.3", facecolor="white", edgecolor="#e63946", alpha=0.9)
+    fontsize=15,
+    fontweight="bold",
+    color="#00ff88",
+    bbox=dict(boxstyle="round,pad=0.35", facecolor="#131a22", edgecolor="#00ff88", alpha=0.95)
 )
 
+# Siatka wzorowana na papierze EKG (duża kratka = 0.2 s w poziomie, 0.5 mV w pionie)
+ax.set_xticks(np.arange(-okno_sekundy, 0.1, 0.2))
+ax.set_yticks(np.arange(-2.5, 3.1, 0.5))
+ax.grid(True, which="major", color="#263238", linestyle="-", linewidth=0.7)
 
-
-ax.set_xlim(0, okno_sekundy) #ograniczenie osi x do 5 sekund
-ax.set_ylim(-2.5, 3.0) 
-ax.set_xlabel("Czas [s] (prędkość rzeczywista 1:1)")
+ax.set_xlim(-okno_sekundy, 0.15)  # Mały margines z prawej, żeby było widać świecącą końcówkę
+ax.set_ylim(-2.5, 3.0)
+ax.set_xlabel("Czas względem aktualnego pomiaru [s]")
 ax.set_ylabel("Napięcie [mV]")
-ax.set_title("Symulator kardiomonitora – zapis w czasie rzeczywistym")
-ax.grid(True, alpha=0.3)
-ax.legend(loc="upper right")
+ax.set_title("Monitor EKG – ciągły zapis w czasie rzeczywistym (1:1)")
+ax.legend(loc="upper right", facecolor="#131a22", edgecolor="#263238")
 
-czas_startu = time.perf_counter() #Początek odliczania czasu (w sekundach) od momentu uruchomienia programu
+czas_startu = time.perf_counter()
 ostatnia_probka = 0
 
 def aktualizuj(_):
     global ostatnia_probka
 
-    uplynelo_sekund = time.perf_counter() - czas_startu #liczba sekund od momentu uruchomienia programu
+    uplynelo_sekund = time.perf_counter() - czas_startu
     docelowa_probka = int(uplynelo_sekund * fs)
+    ile_nowych = docelowa_probka - ostatnia_probka
 
-    if docelowa_probka <= ostatnia_probka:
-        return linia_surowy, linia_czysty, kursor, tekst_bpm
+    if ile_nowych <= 0:
+        return linia_surowy, linia_czysty, punkty_r, punkt_glowica, tekst_bpm
 
-    for idx in range(ostatnia_probka, docelowa_probka): #nadpisywanie kolejnych próbek w buforach, z uwzględnieniem efektu przerwy
-        pozycja_na_ekranie = idx % okno_probki
-        indeks_nagrania = idx % len(ekg_czysty)
+    # Przesuwamy cały wykres w lewo i dopisujemy nowe próbki zawsze na prawej krawędzi (indeks -1)
+    if ile_nowych >= okno_probki:
+        indeksy = np.arange(docelowa_probka - okno_probki, docelowa_probka) % len(ekg_czysty)
+        bufor_surowy[:] = ekg_surowy[indeksy]
+        bufor_czysty[:] = ekg_czysty[indeksy]
+    else:
+        indeksy = np.arange(ostatnia_probka, docelowa_probka) % len(ekg_czysty)
+        bufor_surowy[:-ile_nowych] = bufor_surowy[ile_nowych:]
+        bufor_czysty[:-ile_nowych] = bufor_czysty[ile_nowych:]
+        bufor_surowy[-ile_nowych:] = ekg_surowy[indeksy]
+        bufor_czysty[-ile_nowych:] = ekg_czysty[indeksy]
 
-        bufor_surowy[pozycja_na_ekranie] = ekg_surowy[indeks_nagrania]
-        bufor_czysty[pozycja_na_ekranie] = ekg_czysty[indeks_nagrania]
-        bufor_szczyty[pozycja_na_ekranie] = np.nan  # domyślnie brak zalamków R
-
-        for p in range(1, przerwa + 1): #rysowanie przerwy w buforze, aby stare dane nie były widoczne na wykresie
-            kasuj_poz = (pozycja_na_ekranie + p) % okno_probki
-            bufor_surowy[kasuj_poz] = np.nan
-            bufor_czysty[kasuj_poz] = np.nan
-            bufor_szczyty[kasuj_poz] = np.nan
-
-    margines = int(0.5 *fs) # margines 0,5 s do wykrywania zalamków R
-    start_analizy = max(0, docelowa_probka - margines) #do wykrywania zalamków R analizujemy tylko ostatnie 0,5 s nagrania
-    indeksy_analizy = np.arange(start_analizy, docelowa_probka) % len(ekg_czysty)
-    fragment = ekg_czysty[indeksy_analizy]
-
-    szczyty_lokalne, _ = find_peaks(fragment, height=0.5, distance=int(0.35 *fs)) #wyszukiwanie lokalnych szczytów w analizowanym fragmencie sygnału, które są potencjalnymi zalamkami R
-
-    for s in szczyty_lokalne:
-        globalny_idx = start_analizy + int(s)
-        if not wykryte_r or globalny_idx > wykryte_r[-1] + int(0.35 * fs): #jeśli nie wykryto jeszcze żadnego zalamku R lub nowy zalamek R jest oddalony o co najmniej 0,35 s od poprzedniego
-            if wykryte_r:
-                interwal_rr_sekundy = (globalny_idx - wykryte_r[-1]) / fs
-                aktualne_bpm = 60 / interwal_rr_sekundy
-                ostatnie_bpm.append(aktualne_bpm)
-
-            wykryte_r.append(globalny_idx)
-            pozycja_na_ekranie = globalny_idx % okno_probki
-            bufor_szczyty[pozycja_na_ekranie] = ekg_czysty[globalny_idx % len(ekg_czysty)]
-           
     ostatnia_probka = docelowa_probka
-    aktualny_x = (ostatnia_probka % okno_probki) / fs
 
+    # Detekcja załamków R tylko na już wczytanej części wykresu
+    liczba_waznych = min(docelowa_probka, okno_probki)
+    widoczny_sygnal = bufor_czysty[-liczba_waznych:]
+    szczyty_lok, _ = find_peaks(widoczny_sygnal, height=0.65, prominence=0.5, distance=int(0.35 * fs))
+    szczyty_ekran = (okno_probki - liczba_waznych) + szczyty_lok
+
+    # Aktualizacja linii, kropek na szczytach R i stałej końcówki pomiarowej
     linia_surowy.set_ydata(bufor_surowy)
     linia_czysty.set_ydata(bufor_czysty)
-    punkty_r.set_ydata(bufor_szczyty)
-    kursor.set_xdata([aktualny_x, aktualny_x])
+    punkty_r.set_data(czas[szczyty_ekran], bufor_czysty[szczyty_ekran])
+    punkt_glowica.set_data([0.0], [bufor_czysty[-1]])
 
-    if ostatnie_bpm:
-        srednie_bpm = np.mean(ostatnie_bpm)
-        tekst_bpm.set_text(f"HR: {srednie_bpm:.0f} BPM")
+    # Obliczenie średniego tętna z ostatnich uderzeń widocznych na ekranie
+    if len(szczyty_ekran) >= 2:
+        interwaly_s = np.diff(szczyty_ekran)[-4:] / fs
+        bpm = 60.0 / np.mean(interwaly_s)
+        tekst_bpm.set_text(f"HR: {bpm:.0f} BPM")
 
-    return linia_surowy, linia_czysty, kursor
+    # Zwracamy WSZYSTKIE aktualizowane elementy, żeby blit=True odświeżał też kropki i BPM
+    return linia_surowy, linia_czysty, punkty_r, punkt_glowica, tekst_bpm
 
-# Uruchomienie animacji, rysowanie wykresu w czasie rzeczywistym
 anim = FuncAnimation(fig, aktualizuj, interval=20, blit=True, cache_frame_data=False)
 
 plt.tight_layout()
